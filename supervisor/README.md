@@ -13,7 +13,7 @@ GitHub webhook
   → fresh GitHub REST API PR, review, conversation, and check data
   → deterministic policy
   → OpenAI Responses API only for ambiguous review semantics
-  → @codex PR comment OR generic NotificationSink webhook
+  → @codex PR comment OR marked GitHub-native Supervisor notification comment
 ```
 
 `GET /health` returns `{"status":"ok"}` without calling an external service. Webhook work that requires I/O is passed to `ctx.waitUntil(...)`, allowing the authenticated request to receive `202 Accepted` quickly.
@@ -25,6 +25,7 @@ Security properties:
 - A validated `X-GitHub-Delivery` is inserted into D1 with `INSERT OR IGNORE`; the primary key makes concurrent duplicate claims atomic.
 - The webhook payload selects a PR/event but never determines readiness by itself. The Worker re-fetches the PR, checks, reviews, issue comments, and review comments from GitHub before policy evaluation.
 - Codex dispatch uses both a fresh-conversation marker check and an atomic D1 action claim derived from PR number, head SHA, and finding identity. This prevents repeat dispatch for the same revision/finding, including concurrent deliveries. Failed outbound actions release their action claim for retry through a new delivery.
+- Supervisor notifications and escalations are posted as comments on the relevant PR using the same GitHub API credential. A stable marker plus the D1 action claim prevents repeated comments, and the Worker ignores its own marked comments to prevent webhook feedback loops. No external notification endpoint is required.
 - The policy never merges, closes, changes scope, or decides material product/architecture/security questions. Those cases are emitted as `ESCALATE` notifications.
 - Review/comment-triggered actions are accepted only from GitHub users whose freshly queried `author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; untrusted public comments cannot dispatch Codex or invoke semantic classification.
 - No application logging calls are present, and errors never include response bodies, authorization headers, webhook bodies, or secret values. Cloudflare observability may still record platform request metadata; configure its retention and access appropriately.
@@ -62,7 +63,7 @@ For a review/conversation item without an explicit priority, the OpenAI Response
 
 Every generated Codex comment starts with `@codex`, identifies only the observed failure/finding, requires `AGENTS.md`, directs work to the existing branch, requires validation, and says not to merge.
 
-`NotificationSink` isolates supervisor delivery from policy. The MVP sink sends a versioned JSON event to `SUPERVISOR_NOTIFY_WEBHOOK_URL` over HTTPS. **This is not a native push into a ChatGPT conversation.** A supported ChatGPT-native event trigger can replace this sink later without changing policy, but no such integration is claimed or deployed here.
+Notifications appear in the PR conversation as `Lex Supervisor: NOTIFY_SUPERVISOR` or `Lex Supervisor: ESCALATE`, with the reason, PR link, and abbreviated head SHA. This uses GitHub as the MVP notification/control channel; it does not claim a native push into a ChatGPT conversation.
 
 ## GitHub webhook setup
 
@@ -96,10 +97,9 @@ Set secrets interactively; never place values in `wrangler.jsonc`, `.dev.vars`, 
 npx wrangler secret put GITHUB_WEBHOOK_SECRET
 npx wrangler secret put GITHUB_TOKEN
 npx wrangler secret put OPENAI_API_KEY
-npx wrangler secret put SUPERVISOR_NOTIFY_WEBHOOK_URL
 ```
 
-The notification URL must be HTTPS. If local development requires secrets, use an untracked `supervisor/.dev.vars` and verify it remains ignored before adding files.
+If local development requires secrets, use an untracked `supervisor/.dev.vars` and verify it remains ignored before adding files.
 
 ## Local validation
 
@@ -112,11 +112,11 @@ npm run typecheck
 npm test
 ```
 
-Tests mock GitHub, OpenAI, the notification endpoint, and D1. They cover signature authentication, repository/event allowlists, delivery and action idempotency, fresh-state decisions, dispatch shape, notifications, and absence of application secret logging.
+Tests mock GitHub, OpenAI, and D1. They cover signature authentication, repository/event allowlists, delivery and action idempotency, fresh-state decisions, dispatch shape, GitHub-native notifications and loop prevention, and absence of application secret logging.
 
-## Deployment (manual, not performed by this issue)
+## Deployment
 
-After peer review, account/billing approval, D1 creation, migration, and secret setup:
+After D1 migration and secret setup:
 
 ```bash
 cd supervisor
@@ -124,4 +124,4 @@ npx wrangler deploy
 curl --fail https://<worker-domain>/health
 ```
 
-Then send a GitHub test delivery and verify the expected D1 record and action. Do not enable the webhook against a production repository until token permissions, notification receiver authentication/network controls, Cloudflare observability retention, and rollback have received security review. This repository creates no external or billable resource and performs no deployment.
+Then send a GitHub test delivery and verify the expected D1 record and action. Review token permissions and Cloudflare observability access and retention before broader production use.

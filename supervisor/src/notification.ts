@@ -1,21 +1,14 @@
 import type { NotificationEvent } from "./types";
 
-export interface NotificationSink {
-  notify(event: NotificationEvent): Promise<void>;
+export function supervisorNotificationComment(event: NotificationEvent, actionKey: string): string {
+  const safeReason = escapeMarkdown(event.reason).replaceAll("@", "@\u200b");
+  return `**Lex Supervisor: ${event.action}**\n\n${safeReason}\n\n[PR #${event.pullRequest}](${event.pullRequestUrl}) · head \`${event.headSha.slice(0, 12)}\`\n\n<!-- lex-supervisor:notification ${actionKey} -->`;
 }
 
-export class WebhookNotificationSink implements NotificationSink {
-  constructor(private readonly url: string) {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:") throw new Error("Supervisor notification URL must use HTTPS");
-  }
+export function isSupervisorNotificationComment(body: string): boolean {
+  return body.includes("<!-- lex-supervisor:notification pr:");
+}
 
-  async notify(event: NotificationEvent): Promise<void> {
-    const response = await fetch(this.url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(event),
-    });
-    if (!response.ok) throw new Error(`Supervisor notification failed (${response.status})`);
-  }
+function escapeMarkdown(value: string): string {
+  return value.replace(/[\\`*_{}\[\]()#+\-.!|>]/g, "\\$&");
 }

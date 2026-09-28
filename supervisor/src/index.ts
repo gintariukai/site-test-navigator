@@ -1,7 +1,7 @@
 import { OpenAiClassifier } from "./classifier";
 import { GitHubClient } from "./github";
 import { IdempotencyStore } from "./idempotency";
-import { WebhookNotificationSink } from "./notification";
+import { isSupervisorNotificationComment, supervisorNotificationComment } from "./notification";
 import { decide } from "./policy";
 import { verifyGitHubSignature } from "./signature";
 import type { Env, GitHubPayload, NotificationEvent, PullRequestState } from "./types";
@@ -76,6 +76,10 @@ async function processDelivery(
 
   const github = new GitHubClient(env.GITHUB_TOKEN, env.ALLOWED_REPOSITORY);
   const state = await github.getPullRequestState(pullNumber);
+  if (event === "issue_comment" && payload.comment?.id !== undefined) {
+    const comment = state.comments.find((item) => item.id === payload.comment?.id);
+    if (comment && isSupervisorNotificationComment(comment.body)) return;
+  }
   const decision = await decide(event, payload, state, new OpenAiClassifier(env.OPENAI_API_KEY, env.OPENAI_MODEL));
   if (decision.kind === "IGNORE") return;
 
@@ -101,7 +105,7 @@ async function processDelivery(
       headSha: state.headSha,
       reason: decision.reason,
     };
-    await new WebhookNotificationSink(env.SUPERVISOR_NOTIFY_WEBHOOK_URL).notify(eventPayload);
+    await github.postIssueComment(state.number, supervisorNotificationComment(eventPayload, actionKey));
   } catch (error) {
     await idempotency.releaseAction(actionKey);
     throw error;
