@@ -80,21 +80,19 @@ describe("GitHub webhook worker", () => {
     expect(harness.posts[0]).toContain("CI / Java and JavaScript validation");
   });
 
-  it("notifies the outbound sink when re-queried state is ready for merge", async () => {
+  it("posts a GitHub-native notification when re-queried state is ready for merge", async () => {
     const harness = createHarness({
       checks: [passingCheck()],
       reviews: [{ id: 44, body: "Looks good", html_url: "https://github.test/pr/1#review", state: "APPROVED", author_association: "MEMBER", user: { login: "reviewer" } }],
     });
     await send(harness, payload("pull_request"), "pull_request", "delivery-ready");
     await harness.settle();
-    expect(harness.notifications).toHaveLength(1);
-    expect(harness.notifications[0]).toMatchObject({
-      action: "NOTIFY_SUPERVISOR",
-      repository: "gintariukai/site-test-navigator",
-      pullRequest: 7,
-      headSha: "head-sha",
-    });
-    expect(harness.posts).toHaveLength(0);
+    expect(harness.posts).toHaveLength(1);
+    expect(harness.posts[0]).toContain("Lex Supervisor: NOTIFY_SUPERVISOR");
+    expect(harness.posts[0]).toContain("PR #7");
+    expect(harness.posts[0]).toContain("head `head-sha`");
+    expect(harness.posts[0]).toContain("<!-- lex-supervisor:notification pr:7:");
+    expect(harness.calls.some((url) => url.endsWith("/events"))).toBe(false);
   });
 
   it("does not dispatch twice for the same head SHA and finding", async () => {
@@ -105,6 +103,20 @@ describe("GitHub webhook worker", () => {
     await harness.settle();
     expect(harness.posts).toHaveLength(1);
     expect(harness.comments).toHaveLength(1);
+  });
+
+  it("does not duplicate a GitHub notification action across different deliveries", async () => {
+    const harness = createHarness({
+      checks: [passingCheck()],
+      reviews: [{ id: 44, body: "Looks good", html_url: "https://github.test/pr/1#review", state: "APPROVED", author_association: "MEMBER", user: { login: "reviewer" } }],
+    });
+    await send(harness, payload("pull_request"), "pull_request", "delivery-notify-first");
+    await harness.settle();
+    await send(harness, payload("pull_request"), "pull_request", "delivery-notify-second");
+    await harness.settle();
+    expect(harness.posts).toHaveLength(1);
+    expect(harness.db.deliveries.size).toBe(2);
+    expect(harness.db.actions.size).toBe(1);
   });
 
   it("ignores P0-P2 text from a user who is not a repository collaborator", async () => {
@@ -128,10 +140,9 @@ describe("GitHub webhook worker", () => {
     Object.assign(body, { issue: { number: 7, pull_request: {} }, comment: { id: 56 } });
     await send(harness, body, "issue_comment", "delivery-escalate");
     await harness.settle();
-    expect(harness.notifications[0]).toMatchObject({
-      action: "ESCALATE",
-      reason: "Authentication architecture requires supervisor approval",
-    });
+    expect(harness.posts).toHaveLength(1);
+    expect(harness.posts[0]).toContain("Lex Supervisor: ESCALATE");
+    expect(harness.posts[0]).toContain("Authentication architecture requires supervisor approval");
     const openAiCall = harness.requests.find((call) => call.url === "https://api.openai.com/v1/responses");
     expect(openAiCall?.body).toMatchObject({ store: false, text: { format: { type: "json_schema", strict: true } } });
   });
@@ -147,8 +158,8 @@ describe("GitHub webhook worker", () => {
     await send(harness, body, "issue_comment", "delivery-priority-decision");
     await harness.settle();
     expect(harness.calls.some((url) => url.includes("api.openai.com"))).toBe(true);
-    expect(harness.posts).toHaveLength(0);
-    expect(harness.notifications[0]).toMatchObject({ action: "ESCALATE" });
+    expect(harness.posts).toHaveLength(1);
+    expect(harness.posts[0]).toContain("Lex Supervisor: ESCALATE");
   });
 
   it("never embeds review or classifier text in a Codex command", async () => {
@@ -176,6 +187,20 @@ describe("GitHub webhook worker", () => {
       const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
       expect(source, file).not.toMatch(/console\s*\./);
     }
+  });
+
+  it("ignores its own GitHub notification comment to prevent webhook feedback loops", async () => {
+    const marker = `<!-- lex-supervisor:notification pr:7:${"a".repeat(64)} -->`;
+    const harness = createHarness({
+      comments: [githubComment(59, `**Lex Supervisor: ESCALATE**\\n\\n${marker}`, "MEMBER")],
+    });
+    const body = payload("issue_comment");
+    body.action = "created";
+    Object.assign(body, { issue: { number: 7, pull_request: {} }, comment: { id: 59 } });
+    await send(harness, body, "issue_comment", "delivery-notification-loop");
+    await harness.settle();
+    expect(harness.posts).toHaveLength(0);
+    expect(harness.calls.some((url) => url.includes("api.openai.com"))).toBe(false);
   });
 });
 
@@ -223,7 +248,6 @@ function createHarness(options: {
   const calls: string[] = [];
   const posts: string[] = [];
   const comments = [...(options.comments ?? [])];
-  const notifications: Record<string, unknown>[] = [];
   const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
   const waits: Promise<unknown>[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -235,10 +259,6 @@ function createHarness(options: {
     });
     if (url === "https://api.openai.com/v1/responses") {
       return Response.json({ output: [{ content: [{ type: "output_text", text: JSON.stringify(options.openAiResult) }] }] });
-    }
-    if (url === "https://notify.test/events") {
-      notifications.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      return Response.json({}, { status: 202 });
     }
     if (init?.method === "POST" && url.endsWith("/issues/7/comments")) {
       const body = (JSON.parse(String(init.body)) as { body: string }).body;
@@ -269,7 +289,6 @@ function createHarness(options: {
     GITHUB_WEBHOOK_SECRET: SECRET,
     GITHUB_TOKEN: "test-github-token",
     OPENAI_API_KEY: "test-openai-key",
-    SUPERVISOR_NOTIFY_WEBHOOK_URL: "https://notify.test/events",
     ALLOWED_REPOSITORY: "gintariukai/site-test-navigator",
     OPENAI_MODEL: "gpt-5-mini",
     IDEMPOTENCY_DB: db as unknown as D1Database,
@@ -280,7 +299,7 @@ function createHarness(options: {
     props: {},
   } as ExecutionContext;
   return {
-    env, ctx, db, calls, requests, posts, comments, notifications,
+    env, ctx, db, calls, requests, posts, comments,
     async settle() { await Promise.all(waits.splice(0)); },
   };
 }

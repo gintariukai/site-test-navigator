@@ -2,7 +2,6 @@ export interface Env {
   GITHUB_WEBHOOK_SECRET: string;
   GITHUB_TOKEN: string;
   OPENAI_API_KEY: string;
-  SUPERVISOR_NOTIFY_WEBHOOK_URL: string;
   ALLOWED_REPOSITORY: string;
   OPENAI_MODEL: string;
   IDEMPOTENCY_DB: D1Database;
