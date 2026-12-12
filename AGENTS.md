@@ -10,6 +10,12 @@ This repository is operated with an AI-assisted workflow. Human interaction shou
 - All implementation work must happen on a dedicated feature/fix/chore branch and through a Pull Request.
 - GitHub Issues are the canonical implementation specification. Chat messages are not the source of truth once an Issue exists.
 
+## Mandatory skill usage
+- Use `$implementation-strategy` before editing runtime, API, security-sensitive, or materially multi-file changes that may affect compatibility boundaries.
+- Run `$code-change-verification` after changes affect runtime code, tests, frontend/supervisor behavior, or build/test configuration, before marking the work ready for review.
+- Use `$pr-draft-summary` when substantive work is finished and ready for Pull Request handoff.
+- Do not invoke these skills for trivial docs-only edits unless their specific trigger applies.
+
 ## Execution routing
 
 The supervisor assigns each Issue an execution tier before handoff:
